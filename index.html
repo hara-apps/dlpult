@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Пульт скачивания</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!--
+  miniapp_dlpult — ПУЛЬТ СКАЧИВАНИЯ (ТЗ 07.12): маршруты, проверка площадок, служебные аккаунты.
+
+  КАК ГОВОРИТ С БОТОМ. Ящик Worker'а: `/signal {kind:'dlp', op, arg, seal}` -> бот -> `/result`.
+  Права (только админ) решает бот по подписи Telegram, а не эта страница.
+
+  СЕКРЕТЫ (свой прокси, куки) ШИФРУЮТСЯ ЗДЕСЬ, В БРАУЗЕРЕ, открытым ключом бота (RSA-OAEP-256 + AES-GCM)
+  и уезжают полем `seal` (до 64 КБ). Worker и его база видят только шифротекст.
+
+  ЧЕГО ЗДЕСЬ НЕТ НАРОЧНО: localStorage/cookie (ввод нигде не сохраняется), показа секрета обратно
+  (после сохранения видна только маска), console.log значений, сторонних скриптов кроме telegram-web-app.js,
+  innerHTML со строками сервера (всё через textContent).
+-->
+<style>
+  :root{ --bg:#101216; --card:#1a1d24; --line:#2c313c; --ink:#eef0f4; --dim:#9aa3b2;
+         --ok:#2ecc8f; --bad:#ff6b6b; --warn:#ffc24d; --acc:#5aa9ff; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--bg); color:var(--ink);
+        font:15px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  main{ max-width:640px; margin:0 auto; padding:12px 16px 40px; }
+  h1{ font-size:18px; margin:4px 0 10px; }
+  h2{ font-size:15px; margin:14px 0 6px; color:var(--dim); font-weight:600; }
+  .tabs{ display:flex; gap:6px; margin:0 0 10px; }
+  .tabs button{ flex:1; padding:9px 4px; border:1px solid var(--line); border-radius:10px;
+                background:var(--card); color:var(--ink); font-size:14px; }
+  .tabs button.on{ border-color:var(--acc); color:var(--acc); }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; margin:0 0 10px; }
+  .row{ display:flex; align-items:center; gap:6px; padding:6px 0; border-bottom:1px solid var(--line); }
+  .row:last-child{ border-bottom:0; }
+  .row .t{ flex:1; min-width:0; overflow-wrap:anywhere; }
+  .warn{ color:var(--warn); font-size:13px; }
+  .ok{ color:var(--ok); } .bad{ color:var(--bad); } .dim{ color:var(--dim); font-size:13px; }
+  button.s{ padding:6px 9px; border:1px solid var(--line); border-radius:8px; background:#232733;
+            color:var(--ink); font-size:14px; }
+  button.p{ width:100%; margin-top:8px; padding:11px; border:0; border-radius:10px; background:var(--acc);
+            color:#06121f; font-weight:600; font-size:15px; }
+  button:disabled{ opacity:.45; }
+  input, select{ width:100%; padding:10px; border-radius:9px; border:1px solid var(--line);
+                 background:#0c0e12; color:var(--ink); font:14px ui-monospace,Menlo,monospace; }
+  table{ width:100%; border-collapse:collapse; font-size:13px; }
+  td, th{ border-bottom:1px solid var(--line); padding:5px 3px; text-align:left; vertical-align:top; }
+  #say{ min-height:20px; margin:6px 0; white-space:pre-wrap; }
+  [hidden]{ display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Пульт скачивания</h1>
+  <div class="tabs">
+    <button data-tab="routes" class="on">Маршруты</button>
+    <button data-tab="check">Проверка</button>
+    <button data-tab="accounts">Аккаунты</button>
+  </div>
+  <div id="say" class="dim"></div>
+
+  <section id="tab-routes">
+    <div class="card">
+      <h2>Порядок каскада (для всех площадок)</h2>
+      <div id="routes"></div>
+      <button class="p" id="saveOrder" disabled>Сохранить порядок</button>
+    </div>
+    <div class="card">
+      <h2>Добавить свой прокси</h2>
+      <input id="px" autocomplete="off" spellcheck="false" placeholder="http://логин:пароль@хост:порт или хост:порт:логин:пароль">
+      <input id="pxLabel" autocomplete="off" placeholder="подпись (необязательно)" style="margin-top:6px">
+      <button class="p" id="addPx">Проверить формат и добавить</button>
+      <p class="dim">Строка шифруется в браузере ключом бота и хранится в отдельном сейфе. Назад её не показать — только маска.</p>
+    </div>
+    <div class="card">
+      <h2>Прокси аккаунта Proxy-Seller</h2>
+      <div id="ps"></div>
+      <p class="dim">Покупка нового IPv4 — в боте: /dl_pool → «Купить IPv4» (с ценой и подтверждением).</p>
+    </div>
+    <div class="card">
+      <h2>Свой маршрут площадке (первым)</h2>
+      <div id="pins"></div>
+    </div>
+  </section>
+
+  <section id="tab-check" hidden>
+    <div class="card">
+      <div id="checkHead" class="dim"></div>
+      <button class="p" id="checkAll">Проверить всё</button>
+      <div style="overflow-x:auto;margin-top:8px"><table id="matrix"></table></div>
+    </div>
+    <div class="card">
+      <h2>Итог по площадкам</h2>
+      <div id="summary"></div>
+    </div>
+    <div class="card">
+      <h2>Тестовые ссылки</h2>
+      <div id="links"></div>
+    </div>
+  </section>
+
+  <section id="tab-accounts" hidden>
+    <div class="card" style="border-color:var(--warn)">
+      <p class="warn" style="margin:0">Только отдельные, не основные аккаунты. Вход — импортом сессии: файл
+        cookies.txt (формат Netscape) из браузерного расширения на открытой странице площадки. Логин и пароль
+        сюда не вводятся. Аккаунт включается последним шагом и только когда площадка просит вход.</p>
+    </div>
+    <div id="accounts"></div>
+  </section>
+</main>
+<script>
+'use strict';
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+const Q = new URLSearchParams(location.search);
+const API = (Q.get('api') || 'https://hara-search.laynenorstrud.workers.dev').replace(/\/+$/, '');
+const BFP = Q.get('bfp') || '';
+const INIT = (tg && tg.initData) || '';
+const VERSION = 'cd158a74f869';    /* маркер выкладки: по нему деплой видит свою версию (вк16) */
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const say = (t, cls) => { const e = $('say'); e.textContent = t || ''; e.className = cls || 'dim'; };
+
+let SNAP = null, CHECK = null, ORDER = [], PUB = null, POLL = null;
+const PLATS_ALL = () => (SNAP && SNAP.plats) || [];
+
+async function req(path, opt) {
+  const o = opt || {};
+  o.headers = Object.assign({ 'X-Init-Data': INIT }, o.headers || {});
+  const r = await fetch(path, o);
+  let j = null; try { j = await r.json(); } catch (e) { j = null; }
+  return { status: r.status, j: j };
+}
+
+async function ask(op, arg, sealed, tries) {
+  if (!INIT) return { err: 'Открой пульт из бота: без подписи Telegram бот не ответит.' };
+  if (!API || API.indexOf('{{') === 0) return { err: 'Адрес Worker’а неизвестен — открой пульт кнопкой из бота.' };
+  const body = Object.assign({ kind: 'dlp', op: op }, BFP ? { bot: BFP } : {},
+                             arg ? { arg: arg } : {}, sealed ? { seal: sealed } : {});
+  const r = await req(API + '/signal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (r.status !== 200 || !r.j || !r.j.id) return { err: 'Ящик не принял сигнал (HTTP ' + r.status + (r.j && r.j.error ? ', ' + r.j.error : '') + ')' };
+  for (let i = 0; i < (tries || 40); i++) {
+    await new Promise((z) => setTimeout(z, 1000));
+    const g = await req(API + '/result?id=' + encodeURIComponent(r.j.id));
+    if (g.status === 200 && g.j && g.j.state === 'done') {
+      const res = g.j.res || {};
+      return res.ok === false ? { err: res.err || 'бот отказал', res: res } : { res: res };
+    }
+  }
+  return { err: 'Бот не ответил вовремя — попробуй ещё раз.' };
+}
+
+/* ═══ ШИФРОВАНИЕ СЕКРЕТА КЛЮЧОМ БОТА ═══ */
+const b64 = (buf) => { let s = ''; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function seal(text) {
+  if (!PUB) {
+    const a = await ask('pub');
+    if (a.err) throw new Error(a.err);
+    PUB = await crypto.subtle.importKey('spki', unb64(a.res.pub), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  }
+  const aes = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, aes, new TextEncoder().encode(text));
+  const raw = await crypto.subtle.exportKey('raw', aes);
+  const wrapped = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, PUB, raw);
+  const out = new Uint8Array(wrapped.byteLength + 12 + ct.byteLength);
+  out.set(new Uint8Array(wrapped), 0); out.set(iv, wrapped.byteLength); out.set(new Uint8Array(ct), wrapped.byteLength + 12);
+  return b64(out.buffer);
+}
+
+/* ═══ МАРШРУТЫ ═══ */
+function renderRoutes() {
+  const box = $('routes'); box.textContent = '';
+  const byKey = {}; (SNAP.routes || []).forEach((r) => { byKey[r.key] = r; });
+  const direct = (SNAP.routes || [])[0];
+  if (direct) {
+    const row = el('div', 'row'); row.appendChild(el('div', 't', '1. ' + direct.name + ' — всегда первый')); box.appendChild(row);
+  }
+  ORDER.forEach((k, i) => {
+    const r = byKey[k] || { name: k, warn: [] };
+    const row = el('div', 'row');
+    const t = el('div', 't', (i + 2) + '. ' + r.name);
+    if (r.warn && r.warn.length) t.appendChild(el('div', 'warn', '⚠️ ' + r.warn.join('; ')));
+    row.appendChild(t);
+    const up = el('button', 's', '⬆'); up.disabled = i === 0; up.onclick = () => { ORDER.splice(i - 1, 0, ORDER.splice(i, 1)[0]); $('saveOrder').disabled = false; renderRoutes(); };
+    const dn = el('button', 's', '⬇'); dn.disabled = i === ORDER.length - 1; dn.onclick = () => { ORDER.splice(i + 1, 0, ORDER.splice(i, 1)[0]); $('saveOrder').disabled = false; renderRoutes(); };
+    const ck = el('button', 's', '🔎'); ck.title = 'проверить маршрут'; ck.onclick = () => runCheck('r:' + k);
+    const rm = el('button', 's', '✖'); rm.onclick = async () => {
+      if (!confirm('Убрать маршрут «' + r.name + '»?')) return;
+      const a = await ask('rm', k); say(a.err || 'Убран.', a.err ? 'bad' : 'ok'); await load();
+    };
+    [up, dn, ck, rm].forEach((b) => row.appendChild(b));
+    box.appendChild(row);
+  });
+}
+
+function renderPS() {
+  const box = $('ps'); box.textContent = '';
+  (SNAP.proxyseller || []).forEach((p) => {
+    const row = el('div', 'row');
+    const t = el('div', 't', p.name + (p.dl_only ? ' · только скачивание' : ''));
+    if (p.warn.length) t.appendChild(el('div', 'warn', '⚠️ ' + p.warn.join('; ')));
+    row.appendChild(t);
+    if (p.in_routes) row.appendChild(el('span', 'ok', 'в маршрутах'));
+    else {
+      const b = el('button', 's', '➕');
+      b.onclick = async () => {
+        if (p.warn.length && !confirm('⚠️ ' + p.warn.join('\n') + '\n\nВсё равно добавить в маршруты скачивания?')) return;
+        const a = await ask(p.warn.length ? 'add_psf' : 'add_ps', p.id);
+        say(a.err || (a.res && a.res.msg) || 'Добавлен.', a.err ? 'bad' : 'ok'); await load();
+      };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  });
+  if (!(SNAP.proxyseller || []).length) box.appendChild(el('div', 'dim', 'Список провайдера пуст или не получен.'));
+}
+
+function renderPins() {
+  const box = $('pins'); box.textContent = '';
+  PLATS_ALL().forEach(([p, title]) => {
+    if (p === 'shorts') return;
+    const row = el('div', 'row'); row.appendChild(el('div', 't', title));
+    const sel = el('select'); sel.style.width = '55%';
+    const opt = (v, t) => { const o = el('option', null, t); o.value = v; sel.appendChild(o); };
+    opt('', 'Каскад (как у всех)');
+    (SNAP.routes || []).forEach((r) => opt(r.key, r.name));
+    sel.value = (SNAP.pins || {})[p] || '';
+    sel.onchange = async () => { const a = await ask('pin', p + '=' + sel.value); say(a.err || 'Сохранено.', a.err ? 'bad' : 'ok'); };
+    row.appendChild(sel); box.appendChild(row);
+  });
+}
+
+/* ═══ ПРОВЕРКА ═══ */
+function fmtTs(ts) { if (!ts) return 'не было'; const d = new Date(ts * 1000); return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+function renderCheck() {
+  if (!CHECK) return;
+  const run = CHECK.running || {};
+  $('checkHead').textContent = run.on ? ('Проверка идёт: ' + run.done + ' из ' + run.total)
+    : ('Последняя проверка: ' + fmtTs(CHECK.ts));
+  $('checkAll').disabled = !!run.on;
+  const tb = $('matrix'); tb.textContent = '';
+  const hr = el('tr'); hr.appendChild(el('th', null, 'Площадка'));
+  (CHECK.routes || []).forEach(([k, name], i) => { const th = el('th', null, String(i + 1)); th.title = name; hr.appendChild(th); });
+  tb.appendChild(hr);
+  PLATS_ALL().forEach(([p, title]) => {
+    const tr = el('tr'); const td0 = el('td', null, title + ' '); const b = el('button', 's', '🔎'); b.onclick = () => runCheck('p:' + p); td0.appendChild(b); tr.appendChild(td0);
+    (CHECK.routes || []).forEach(([k]) => {
+      const c = ((CHECK.cells || {})[p] || {})[k];
+      const td = el('td', c ? (c.ok ? 'ok' : 'bad') : 'dim', c ? ((c.ok ? '✅ ' : '❌ ') + (c.ms / 1000).toFixed(1) + 'с') : '·');
+      if (c) td.title = c.why; tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  const leg = el('tr'); const td = el('td', 'dim', (CHECK.routes || []).map(([k, n], i) => (i + 1) + ' — ' + n).join(' · ')); td.colSpan = 99; leg.appendChild(td); tb.appendChild(leg);
+  const sb = $('summary'); sb.textContent = '';
+  PLATS_ALL().forEach(([p, title]) => {
+    const s = (CHECK.summary || {})[p] || [null, '—'];
+    sb.appendChild(el('div', 'row ' + (s[0] ? 'ok' : 'bad'), (s[0] ? '✅ ' : '❌ ') + title + ' — ' + s[1]));
+  });
+  const lb = $('links'); lb.textContent = '';
+  PLATS_ALL().forEach(([p, title]) => {
+    const row = el('div', 'row'); row.appendChild(el('div', 't', title));
+    const inp = el('input'); inp.value = (CHECK.links || {})[p] || ''; inp.placeholder = 'ссылка на ролик';
+    const b = el('button', 's', '💾'); b.onclick = async () => { const a = await ask('link', p + '=' + inp.value.trim()); say(a.err || 'Ссылка сохранена.', a.err ? 'bad' : 'ok'); };
+    row.appendChild(inp); row.appendChild(b); lb.appendChild(row);
+  });
+}
+
+async function runCheck(arg) {
+  const a = await ask('check', arg || '');
+  if (a.err) { say(a.err, 'bad'); return; }
+  say('Проверка запущена — клетки появляются по мере готовности.', 'ok');
+  pollChecks();
+}
+function pollChecks() {
+  if (POLL) clearTimeout(POLL);
+  const tick = async () => {
+    const a = await ask('checks', '', null, 20);
+    if (a.res) { CHECK = a.res.check; renderCheck(); }
+    if (CHECK && CHECK.running && CHECK.running.on) POLL = setTimeout(tick, 4000);
+  };
+  POLL = setTimeout(tick, 2500);
+}
+
+/* ═══ АККАУНТЫ (часть Б) ═══ */
+let ACCS = [];
+const ST = { alive: '✅ жив', expired: '❌ протух', unchecked: '❔ требует проверки' };
+function renderAccounts() {
+  const box = $('accounts'); box.textContent = '';
+  ACCS.forEach((a) => {
+    const card = el('div', 'card');
+    card.appendChild(el('h2', null, a.title + ' — ' + (a.status ? ST[a.status] || a.status : 'нет аккаунта')));
+    if (a.status) {
+      card.appendChild(el('div', 'dim', 'куков: ' + a.n + ' · запросов: ' + a.uses_hour + '/ч, ' + a.uses_day + '/сут' +
+        (a.checked_at ? ' · проверка ' + fmtTs(a.checked_at) : '') + (a.why ? ' · ' + a.why : '')));
+    }
+    const sel = el('select'); sel.style.marginTop = '6px';
+    (SNAP && SNAP.routes || []).forEach((r) => { const o = el('option', null, 'маршрут: ' + r.name); o.value = r.key; sel.appendChild(o); });
+    sel.value = a.route || 'direct';
+    card.appendChild(sel);
+    const file = el('input'); file.type = 'file'; file.accept = '.txt,text/plain'; file.style.marginTop = '6px';
+    card.appendChild(file);
+    const save = el('button', 'p', a.status ? 'Заменить сессию' : 'Сохранить сессию');
+    save.onclick = async () => {
+      const f = file.files && file.files[0];
+      if (!f) {
+        if (!a.status) { say('Выбери файл cookies.txt.', 'bad'); return; }
+        const r = await ask('acc_route', a.plat + ':' + sel.value); say(r.err || r.res.msg, r.err ? 'bad' : 'ok');
+        if (r.res && r.res.accounts) { ACCS = r.res.accounts; renderAccounts(); } return;
+      }
+      if (f.size > 45000) { say('Файл слишком большой: экспортируй куки одной площадки.', 'bad'); return; }
+      save.disabled = true;
+      try {
+        const sealed = await seal(await f.text());
+        file.value = '';
+        const r = await ask('acc_set', a.plat + ':' + sel.value, sealed);
+        say(r.err || r.res.msg, r.err ? 'bad' : 'ok');
+        if (r.res && r.res.accounts) { ACCS = r.res.accounts; renderAccounts(); }
+      } catch (e) { say('Не вышло: ' + e.message, 'bad'); }
+      save.disabled = false;
+    };
+    card.appendChild(save);
+    if (a.status) {
+      const ck = el('button', 's', '🔎 Проверить вход'); ck.style.marginTop = '8px';
+      ck.onclick = async () => { say('Проверяю вход ' + a.title + '…'); const r = await ask('acc_check', a.plat); say(r.err || (ST[r.res.status] || '') + ' — ' + r.res.msg, r.err || r.res.status !== 'alive' ? 'bad' : 'ok'); if (r.res && r.res.accounts) { ACCS = r.res.accounts; renderAccounts(); } };
+      const del = el('button', 's', '✖ Удалить'); del.style.marginTop = '8px';
+      del.onclick = async () => { if (!confirm('Удалить сессию ' + a.title + '?')) return; const r = await ask('acc_del', a.plat); say(r.err || r.res.msg, r.err ? 'bad' : 'ok'); if (r.res && r.res.accounts) { ACCS = r.res.accounts; renderAccounts(); } };
+      card.appendChild(ck); card.appendChild(del);
+    }
+    box.appendChild(card);
+  });
+}
+async function loadAccounts() {
+  const r = await ask('acc_list');
+  if (r.err) { say(r.err, 'bad'); return; }
+  ACCS = r.res.accounts || []; renderAccounts();
+}
+
+/* ═══ ЗАГРУЗКА ═══ */
+async function load() {
+  say('Загружаю…');
+  const a = await ask('snap');
+  if (a.err) { say(a.err, 'bad'); return; }
+  SNAP = a.res.snap; CHECK = a.res.check;
+  ORDER = (SNAP.routes || []).slice(1).map((r) => r.key);
+  $('saveOrder').disabled = true;
+  renderRoutes(); renderPS(); renderPins(); renderCheck();
+  const err = (SNAP.errors || []).join('; ');
+  say(err ? '⚠️ ' + err : (a.res.vault ? '' : '⚠️ Сейф секретов не открыт (нет ключа на сервере) — свой прокси добавить нельзя.'), err || !a.res.vault ? 'warn' : 'dim');
+  if (CHECK && CHECK.running && CHECK.running.on) pollChecks();
+}
+
+$('saveOrder').onclick = async () => { const a = await ask('order', ORDER.join(',')); say(a.err || 'Порядок сохранён.', a.err ? 'bad' : 'ok'); await load(); };
+$('addPx').onclick = async () => {
+  const v = $('px').value.trim();
+  if (!/^((https?|socks5h?):\/\/)?[^\s]+$/.test(v)) { say('Это не похоже на прокси.', 'bad'); return; }
+  $('addPx').disabled = true;
+  try {
+    const sealed = await seal(v);
+    $('px').value = '';
+    const a = await ask('add_c', ($('pxLabel').value || '').replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 40), sealed);
+    say(a.err || 'Свой прокси добавлен.', a.err ? 'bad' : 'ok');
+    await load();
+  } catch (e) { say('Не вышло: ' + e.message, 'bad'); }
+  $('addPx').disabled = false;
+};
+$('checkAll').onclick = () => runCheck('');
+document.querySelectorAll('.tabs button').forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+    ['routes', 'check', 'accounts'].forEach((t) => { $('tab-' + t).hidden = t !== b.dataset.tab; });
+    if (b.dataset.tab === 'accounts') loadAccounts();
+  };
+});
+load();
+</script>
+</body>
+</html>
