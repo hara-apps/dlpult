@@ -115,10 +115,10 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
 const Q = new URLSearchParams(location.search);
-const API = (Q.get('api') || 'https://hara-search.laynenorstrud.workers.dev').replace(/\/+$/, '');
+const API = (Q.get('api') || 'https://rtc.harma.cc').replace(/\/+$/, '');
 const BFP = Q.get('bfp') || '';
 const INIT = (tg && tg.initData) || '';
-const VERSION = 'cd158a74f869';    /* маркер выкладки: по нему деплой видит свою версию (вк16) */
+const VERSION = 'dec32d996c0f';    /* маркер выкладки: по нему деплой видит свою версию (вк16) */
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const say = (t, cls) => { const e = $('say'); e.textContent = t || ''; e.className = cls || 'dim'; };
@@ -256,6 +256,9 @@ function renderCheck() {
     tb.appendChild(tr);
   });
   const leg = el('tr'); const td = el('td', 'dim', (CHECK.routes || []).map(([k, n], i) => (i + 1) + ' — ' + n).join(' · ')); td.colSpan = 99; leg.appendChild(td); tb.appendChild(leg);
+  (CHECK.skipped || []).forEach(([n, why]) => {
+    const tr = el('tr'); const c = el('td', 'bad', '⛔ ' + n + ' — не проверяется: ' + why); c.colSpan = 99; tr.appendChild(c); tb.appendChild(tr);
+  });
   const sb = $('summary'); sb.textContent = '';
   PLATS_ALL().forEach(([p, title]) => {
     const s = (CHECK.summary || {})[p] || [null, '—'];
